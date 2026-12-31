@@ -3,37 +3,37 @@
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from . import convert as engine
 from . import github, ui
+from .github_models import Account, ActionsPermissions, RepoHashAlgorithm, RepoInfo
 from .mirror import Mirror, lost_items
-from .proc import CliError, git, git_text, run
+from .models import HashAlgorithm, Model
+from .proc import CliError, git, run
 
 EXCLUDE = ("refs/pull/", "refs/replace/", "refs/stash")
 
 
-@dataclass
-class Options:
+class Options(Model):
     repo: str
-    target: str
-    strategy: str = "replace"
+    target: HashAlgorithm
+    strategy: Literal["replace", "sibling"] = "replace"
     delete_backup: bool = False
     submodule_maps: tuple[str, ...] = ()
     yes: bool = False
     dry_run: bool = False
 
 
-@dataclass
-class Plan:
-    info: dict
-    source_format: str
+class Plan(Model):
+    info: RepoInfo
+    source_format: HashAlgorithm
     owner: str
     name: str
     new_name: str
     backup_name: str | None
-    scopes: set[str] | None
+    scopes: frozenset[str] | None
 
     @property
     def full(self) -> str:
@@ -51,29 +51,29 @@ def parse_repo(value: str) -> str:
 
 def _exists(repo: str) -> bool:
     try:
-        found = github.api("GET", f"repos/{repo}")
+        found = github.get(RepoInfo, f"repos/{repo}")
     except CliError as error:
         if "HTTP 404" in str(error):
             return False
         raise
     # A renamed repository redirects to its new name, which leaves the old name free.
-    return found["full_name"].lower() == repo.lower()
+    return found.full_name.lower() == repo.lower()
 
 
 def _preflight(options: Options) -> Plan:
     requested = parse_repo(options.repo)
     github.require_login()
-    info = github.api("GET", f"repos/{requested}")
-    owner, name = info["owner"]["login"], info["name"]
+    info = github.get(RepoInfo, f"repos/{requested}")
+    owner, name = info.owner.login, info.name
     full = f"{owner}/{name}"
-    if not info.get("permissions", {}).get("admin"):
+    if not info.permissions.admin:
         raise CliError(f"admin permission on {full} is required")
-    if info.get("archived"):
+    if info.archived:
         raise CliError(f"{full} is archived; unarchive it first")
-    source_format = github.api("GET", f"repos/{full}/hash-algorithm")["hash_algorithm"]
+    source_format = github.get(RepoHashAlgorithm, f"repos/{full}/hash-algorithm").hash_algorithm
     if source_format == options.target:
         raise CliError(f"{full} already uses {options.target}")
-    if info["owner"]["type"] == "User" and github.api("GET", "user")["login"] != owner:
+    if info.owner.type == "User" and github.get(Account, "user").login != owner:
         raise CliError("repositories of another user cannot be converted")
 
     sibling = options.strategy == "sibling"
@@ -88,7 +88,10 @@ def _preflight(options: Options) -> Plan:
         needed = {"repo"} | ({"delete_repo"} if options.delete_backup else set())
         if missing := needed - scopes:
             raise CliError(f"token lacks scope(s); run `gh auth refresh -s {','.join(sorted(missing))}`")
-    return Plan(info, source_format, owner, name, new_name, backup_name, scopes)
+    return Plan(
+        info=info, source_format=source_format, owner=owner, name=name, new_name=new_name,
+        backup_name=backup_name, scopes=None if scopes is None else frozenset(scopes),
+    )
 
 
 def _clone(repo: str, directory: Path) -> None:
@@ -121,18 +124,18 @@ def _report(options: Options, plan: Plan, repo: engine.Repo) -> None:
     ui.warn("the following will NOT be copied:")
     for line in lost_items(plan.full, plan.info):
         ui.warn(f"  - {line}")
-    if plan.info.get("fork"):
+    if plan.info.fork:
         ui.warn("the new repository will not be a fork of the upstream repository")
     if options.delete_backup:
         old = f"{plan.owner}/{plan.backup_name}"
         ui.warn(f"{old} will be PERMANENTLY DELETED, including its issues and pull requests")
-        if plan.info.get("private") and plan.info.get("forks_count"):
+        if plan.info.private and plan.info.forks_count:
             ui.warn("deleting a private repository also deletes its private forks")
 
 
 def _create(plan: Plan, target: str) -> str:
     body = {"name": plan.new_name, "private": True, "hash_algorithm": target}
-    path = "user/repos" if plan.info["owner"]["type"] == "User" else f"orgs/{plan.owner}/repos"
+    path = "user/repos" if plan.info.owner.type == "User" else f"orgs/{plan.owner}/repos"
     github.api("POST", path, body)
     return f"{plan.owner}/{plan.new_name}"
 
@@ -232,7 +235,7 @@ def _run(options: Options, plan: Plan, work: Path) -> None:
     try:
         sibling = options.strategy == "sibling"
         mirror = Mirror(plan.full, new, plan.info, sibling)
-        actions = github.api("GET", f"repos/{plan.full}/actions/permissions")
+        actions = github.get(ActionsPermissions, f"repos/{plan.full}/actions/permissions")
         github.api("PUT", f"repos/{new}/actions/permissions", {"enabled": False})
         _push(source, converted, plan, new, lfs, work)
 
@@ -240,7 +243,7 @@ def _run(options: Options, plan: Plan, work: Path) -> None:
         for old_oid, new_oid in mapping.items():
             rewriter.add(old_oid, new_oid)
         mirror.before_swap(rewriter)
-        if plan.info.get("has_wiki") and not _wiki(plan, new, options.target, work):
+        if plan.info.has_wiki and not _wiki(plan, new, options.target, work):
             mirror.failures.append("wiki")
 
         if not sibling:

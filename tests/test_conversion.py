@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from git_repo_hash_algo_changer import cli, github
+from git_repo_hash_algo_changer.github_models import Permissions
 from git_repo_hash_algo_changer.proc import CliError
 
 
@@ -130,6 +131,12 @@ def test_submodules_require_a_map_which_rewrites_the_gitlink(tmp_path, monkeypat
     assert git(destination, "ls-tree", "HEAD", "lib").split()[2] == new
 
 
+def test_github_response_with_wrong_type_is_rejected_as_cli_error():
+    """Strict mode must not coerce, and the error must be one best-effort copying can catch."""
+    with pytest.raises(CliError, match="unexpected response"):
+        github.parse(Permissions, b'{"admin": "false"}', "repos/me/proj")
+
+
 class FakeGitHub:
     """In-memory stand-in for `gh`; each repository is a local bare repository."""
 
@@ -142,10 +149,13 @@ class FakeGitHub:
     def url(self, repo: str) -> str:
         return str(self.repos.get(repo, self.root / "missing"))
 
-    def api(self, method: str, path: str, body: object = None) -> object:
+    def api(self, method: str, path: str, body: object = None) -> bytes:
         self.calls.append((method, path, body))
         if self.fail_on and self.fail_on == f"{method} {path}":
             raise CliError("boom")
+        return json.dumps(self._respond(method, path, body)).encode()
+
+    def _respond(self, method: str, path: str, body: dict | None) -> object:
         parts = path.split("/")
         if method == "POST" and path == "user/repos":
             directory = self.root / f"{body['name']}.git"
@@ -172,6 +182,10 @@ class FakeGitHub:
             return {"hash_algorithm": "sha1"}
         elif parts[3:] == ["actions", "permissions"] and method == "GET":
             return {"enabled": True, "allowed_actions": "all"}
+        elif parts[3:] == ["actions", "permissions", "workflow"] and method == "GET":
+            return {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
+        elif parts[3:] == ["autolinks"] and method == "GET":
+            return []
         return {}
 
 
@@ -182,7 +196,7 @@ def make_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     subprocess.run(["git", "clone", "-q", "--mirror", str(work), str(origin)], check=True)
     fake = FakeGitHub(tmp_path, origin)
     monkeypatch.setattr(github, "api", fake.api)
-    monkeypatch.setattr(github, "paginate", lambda path, key=None: [])
+    monkeypatch.setattr(github, "paginate", lambda model, path, key=None: ())
     monkeypatch.setattr(github, "git_url", fake.url)
     monkeypatch.setattr(github, "git_auth", lambda: [])
     monkeypatch.setattr(github, "require_login", lambda: None)

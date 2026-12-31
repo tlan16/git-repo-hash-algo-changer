@@ -49,12 +49,14 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         if args.command == "local":
-            convert_local(LocalOptions(args.source, args.destination, delete_source=args.delete_source, **shared))
+            convert_local(LocalOptions(
+                source=args.source, destination=args.destination, delete_source=args.delete_source, **shared
+            ))
         else:
             if args.strategy == "sibling" and args.delete_backup:
                 parser.error("--delete-backup only applies to --strategy replace")
             convert_remote(
-                RemoteOptions(args.repo, strategy=args.strategy, delete_backup=args.delete_backup, **shared)
+                RemoteOptions(repo=args.repo, strategy=args.strategy, delete_backup=args.delete_backup, **shared)
             )
     except CliError as error:
         ui.error(str(error))

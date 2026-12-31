@@ -9,28 +9,27 @@ import hashlib
 import re
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
 
 from . import ui
+from .models import FrozenMap, HashAlgorithm, Model
 from .proc import CliError, git, git_env, git_text, run
 
 HEX_LENGTH = {"sha1": 40, "sha256": 64}
 GITLINK = b"160000"
 
 
-@dataclass
-class Repo:
+class Repo(Model):
     """Facts about the source history, gathered before anything is changed."""
 
     git_dir: Path
-    object_format: str
-    refs: dict[str, str]
-    symrefs: dict[str, str]
+    object_format: HashAlgorithm
+    refs: FrozenMap[str, str]
+    symrefs: FrozenMap[str, str]
     commit_count: int
     signed_count: int
-    submodule_links: dict[str, set[str]] = field(default_factory=dict)
+    submodule_links: FrozenMap[str, frozenset[str]]
 
 
 def object_format(git_dir: Path) -> str:
@@ -70,7 +69,15 @@ def inspect_repo(git_dir: Path, exclude: tuple[str, ...], extra_commits: Iterabl
         signed = _count_signed(git_dir, commits + tags)
         links = _submodule_links(git_dir, stdin)
 
-    return Repo(git_dir, object_format(git_dir), refs, symrefs, len(commits), signed, links)
+    return Repo(
+        git_dir=git_dir,
+        object_format=object_format(git_dir),
+        refs=refs,
+        symrefs=symrefs,
+        commit_count=len(commits),
+        signed_count=signed,
+        submodule_links={path: frozenset(oids) for path, oids in links.items()},
+    )
 
 
 def _count_signed(git_dir: Path, oids: list[str]) -> int:

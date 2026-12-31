@@ -4,26 +4,40 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
+
 from .proc import CliError, run
 
 HOST = "github.com"
 
 
-def api(method: str, path: str, body: Any = None) -> Any:
+def api(method: str, path: str, body: Any = None) -> bytes:
     args = ["gh", "api", "--hostname", HOST, "--method", method, path]
     data = None
     if body is not None:
         args += ["--input", "-"]
         data = json.dumps(body).encode()
-    output = run(args, data=data)
-    return json.loads(output) if output.strip() else None
+    return run(args, data=data)
 
 
-def paginate(path: str, key: str | None = None) -> list[Any]:
+def parse[T](model: type[T], content: bytes, path: str) -> T:
+    """Validate a JSON response; strict mode needs JSON input to accept arrays as tuples."""
+    try:
+        return TypeAdapter(model).validate_json(content)
+    except ValidationError as error:
+        raise CliError(f"unexpected response from GitHub for {path}: {error}") from error
+
+
+def get[T](model: type[T], path: str) -> T:
+    return parse(model, api("GET", path), path)
+
+
+def paginate[T](model: type[T], path: str, key: str | None = None) -> tuple[T, ...]:
     """Return all items; `key` names the list for endpoints that wrap it in an object."""
     separator = "&" if "?" in path else "?"
     output = run(["gh", "api", "--hostname", HOST, "--paginate", "--slurp", f"{path}{separator}per_page=100"])
-    return [item for page in json.loads(output) for item in (page[key] if key else page)]
+    items = [item for page in json.loads(output) for item in (page[key] if key else page)]
+    return parse(tuple[model, ...], json.dumps(items).encode(), path)
 
 
 def token_scopes() -> set[str] | None:

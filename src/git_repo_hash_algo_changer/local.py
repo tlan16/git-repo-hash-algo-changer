@@ -2,11 +2,11 @@
 
 import shutil
 import stat
-from dataclasses import dataclass
 from pathlib import Path
 
 from . import convert as engine
 from . import ui
+from .models import HashAlgorithm, Model
 from .proc import CliError, git, git_env, git_text, run
 
 EXCLUDE = ("refs/replace/", "refs/stash")
@@ -14,11 +14,10 @@ TEMP_REFS = "refs/hashconv/"
 INDEX_REF = TEMP_REFS + "index"
 
 
-@dataclass
-class Options:
+class Options(Model):
     source: Path
     destination: Path
-    target: str
+    target: HashAlgorithm
     delete_source: bool = False
     submodule_maps: tuple[str, ...] = ()
     yes: bool = False
@@ -100,15 +99,19 @@ def _in_worktree(git_dir: Path, worktree: Path) -> list[str]:
     return ["git", "-C", str(worktree), f"--git-dir={git_dir}", f"--work-tree={worktree}"]
 
 
-class _Index:
+class _Index(Model):
     """Snapshot of the index, stored as a commit so it converts with the history."""
 
-    def __init__(self, git_dir: Path, worktree: Path) -> None:
+    commit: bytes
+    intent_to_add: tuple[bytes, ...]
+    assume_unchanged: tuple[bytes, ...]
+    skip_worktree: tuple[bytes, ...]
+
+    @classmethod
+    def capture(cls, git_dir: Path, worktree: Path) -> "_Index":
         base = _in_worktree(git_dir, worktree)
-        self.intent_to_add = _nul_paths(run([*base, "diff", "--name-only", "--diff-filter=A", "-z"]))
+        intent_to_add = _nul_paths(run([*base, "diff", "--name-only", "--diff-filter=A", "-z"]))
         entries = _nul_paths(run([*base, "ls-files", "-v", "-z"]))
-        self.assume_unchanged = [e[2:] for e in entries if e[:1].islower()]
-        self.skip_worktree = [e[2:] for e in entries if e[:1] in (b"S", b"s")]
 
         env = git_env() | {
             f"GIT_{role}_{key}": value
@@ -119,7 +122,12 @@ class _Index:
         parent = ["-p", "HEAD"] if _has_commit(git_dir) else []
         commit = git(git_dir, "commit-tree", tree, *parent, "-m", "index snapshot", env=env).decode().strip()
         git(git_dir, "update-ref", INDEX_REF, commit)
-        self.commit = commit.encode()
+        return cls(
+            commit=commit.encode(),
+            intent_to_add=tuple(intent_to_add),
+            assume_unchanged=tuple(e[2:] for e in entries if e[:1].islower()),
+            skip_worktree=tuple(e[2:] for e in entries if e[:1] in (b"S", b"s")),
+        )
 
     def restore(self, git_dir: Path, worktree: Path) -> None:
         base = _in_worktree(git_dir, worktree)
@@ -169,7 +177,7 @@ def _build(options: Options, repo_facts: engine.Repo, submodules: dict[bytes, by
 
     head_ref, head_commit = _head(old)
     stashes = _stashes(old)
-    index = _Index(old, destination)
+    index = _Index.capture(old, destination)
 
     for number, (oid, _) in enumerate(stashes):
         git(old, "update-ref", f"{TEMP_REFS}stash/{number}", oid)
