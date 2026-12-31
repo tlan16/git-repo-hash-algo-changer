@@ -1,0 +1,27 @@
+[project]
+name = "git-repo-hash-algo-changer"
+version = "0.1.0"
+description = "Convert git repositories between SHA-1 and SHA-256, locally or on GitHub"
+readme = "README.md"
+authors = [
+    { name = "Frank LAN", email = "franklan118@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "rich>=15.0.0",
+    "tqdm>=4.70.2",
+]
+
+[project.scripts]
+git-repo-hash-algo-changer = "git_repo_hash_algo_changer:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+]
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib"]
