@@ -24,4 +24,8 @@ jobs:
         with:
           enable-cache: true
           cache-python: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+            .python-version
       - run: uv run --locked pytest -q
